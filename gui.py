@@ -8,7 +8,6 @@ import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox, simpledialog
 from datetime import datetime
 
-# Direkt aus eurer client.py importiert:
 from client import SERVER_PORT, CHANNEL, send_line
 
 DEFAULT_SERVER = "localhost"
