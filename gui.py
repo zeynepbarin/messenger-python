@@ -8,8 +8,10 @@ import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox, simpledialog
 from datetime import datetime
 
-from client import SERVER_PORT, CHANNEL, send_line
-
+SERVER_PORT = 12000
+CHANNEL = "#general"
+EMOJIS = ["😀", "😂", "😍", "😎", "😢", "😡", "👍", "👎", "👏", "🙏",
+          "🔥", "❤", "🎉", "💯", "🤔", "😴", "👋", "✅", "❌", "🚀"]
 DEFAULT_SERVER = "localhost"
 if len(sys.argv) > 1:
     DEFAULT_SERVER = sys.argv[1]
@@ -26,12 +28,18 @@ class IRCClientGUI:
         self.nickname = ""
         self.pending_nick = ""
         self.online_users = []
+        self.registered = False
 
         # Chat state:
         # chat_id: "#general" | "<username>" | "grp:<group_name>"
         self.active_chat = CHANNEL
         self.chat_histories = {CHANNEL: []}
         self.unread_chats = set()
+        self.unread_counts = {}      # chat_id -> number of unread messages
+        self.server_host = ""
+        self.emoji_win = None
+        self.search_matches = []
+        self.search_pos = -1
 
         # Private groups: group_name -> set of member nicknames (including self)
         self.groups = {}
@@ -49,7 +57,7 @@ class IRCClientGUI:
         self.login_frame.pack(expand=True)
 
         tk.Label(
-            self.login_frame, text="Socket Chat",
+            self.login_frame, text="IRC Chat Client",
             font=("Helvetica", 22, "bold"), fg="#89b4fa", bg="#1e1e2e"
         ).pack(pady=(0, 6))
 
@@ -84,7 +92,7 @@ class IRCClientGUI:
             selectforeground=[("readonly", "#cdd6f4")]
         )
 
-        self.conn_options = ["Localhost (This PC)", "Server IP (Network / WLAN)"]
+        self.conn_options = ["Localhost (This PC)", "Server IP (Network / WIFI)"]
         self.conn_mode_var = tk.StringVar()
         self.conn_combo = ttk.Combobox(
             self.login_frame,
@@ -111,6 +119,7 @@ class IRCClientGUI:
         )
         self.host_entry.pack(ipady=6, pady=(0, 14))
 
+        # Pre-select mode based on CLI argument or default localhost
         if DEFAULT_SERVER != "localhost":
             self.conn_combo.current(1)
             self.host_entry.insert(0, DEFAULT_SERVER)
@@ -152,10 +161,10 @@ class IRCClientGUI:
                 self.host_entry.delete(0, tk.END)
             self.host_entry.focus()
 
-    def send_irc(self, line):
-        # Nutzt direkt send_line() aus client.py
+    def send_line(self, line):
+        # Bir satırı sonuna \r\n ekleyip gönderir (IRC / RFC 2812 kuralı)
         if self.client_socket:
-            send_line(self.client_socket, line)
+            self.client_socket.send((line + "\r\n").encode("utf-8"))
 
     def connect_to_server(self):
         if self.conn_combo.current() == 0:
@@ -189,17 +198,18 @@ class IRCClientGUI:
         self.login_frame.destroy()
         self.build_chat_screen(host)
 
-        threading.Thread(target=self.receive_loop, daemon=True).start()
+        threading.Thread(target=self.receive_loop, args=(sock,), daemon=True).start()
 
         try:
-            self.send_irc(f"NICK {nick}")
-            self.send_irc(f"NAMES {CHANNEL}")
+            self.send_line(f"NICK {nick}")
+            self.send_line(f"NAMES {CHANNEL}")
         except OSError:
             pass
 
     # --- 2. MAIN CHAT UI ---
     def build_chat_screen(self, host):
-        self.root.title(f"Socket Chat — {self.nickname} ({host}:{SERVER_PORT})")
+        self.server_host = host
+        self.update_window_title()
 
         container = tk.Frame(self.root, bg="#1e1e2e")
         container.pack(fill=tk.BOTH, expand=True)
@@ -357,6 +367,52 @@ class IRCClientGUI:
         cancel_reply_btn.pack(side=tk.RIGHT)
         cancel_reply_btn.bind("<Button-1>", lambda e: self.clear_reply())
 
+        # SEARCH BAR (hidden by default, opened with Ctrl+F)
+        self.chat_area.tag_config("search_hit", background="#f9e2af", foreground="#11111b")
+        self.chat_area.tag_config("search_current", background="#fab387", foreground="#11111b")
+
+        self.search_bar = tk.Frame(right_panel, bg="#262738", pady=6, padx=12)
+        tk.Label(
+            self.search_bar, text="Find:", font=("Helvetica", 10, "bold"),
+            fg="#f9e2af", bg="#262738"
+        ).pack(side=tk.LEFT)
+
+        self.search_var = tk.StringVar()
+        self.search_var.trace_add("write", lambda *args: self.run_search())
+        self.search_entry = tk.Entry(
+            self.search_bar, textvariable=self.search_var, font=("Helvetica", 11),
+            bg="#313244", fg="#cdd6f4", insertbackground="white", relief="flat", width=24
+        )
+        self.search_entry.pack(side=tk.LEFT, padx=8, ipady=3)
+        self.search_entry.bind("<Return>", lambda e: self.search_step(1))
+        self.search_entry.bind("<Shift-Return>", lambda e: self.search_step(-1))
+        self.search_entry.bind("<Escape>", lambda e: self.close_search())
+
+        self.search_count_label = tk.Label(
+            self.search_bar, text="", font=("Helvetica", 10), fg="#a6adc8", bg="#262738"
+        )
+        self.search_count_label.pack(side=tk.LEFT, padx=(0, 8))
+
+        for symbol, step in (("▲", -1), ("▼", 1)):
+            btn = tk.Label(
+                self.search_bar, text=f" {symbol} ", font=("Helvetica", 10, "bold"),
+                bg="#313244", fg="#89b4fa", cursor="hand2"
+            )
+            btn.pack(side=tk.LEFT, padx=2)
+            btn.bind("<Button-1>", lambda e, s=step: self.search_step(s))
+
+        close_btn = tk.Label(
+            self.search_bar, text=" ✕ ", font=("Helvetica", 11, "bold"),
+            bg="#313244", fg="#f38ba8", cursor="hand2"
+        )
+        close_btn.pack(side=tk.RIGHT)
+        close_btn.bind("<Button-1>", lambda e: self.close_search())
+
+        self.root.bind("<Control-f>", self.open_search)
+        self.root.bind("<Control-F>", self.open_search)
+        if sys.platform == "darwin":                      # Cmd+F on Mac
+            self.root.bind("<Command-f>", self.open_search)
+
         # INPUT BAR
         input_bar = tk.Frame(right_panel, bg="#181825", pady=10, padx=12)
         input_bar.pack(fill=tk.X)
@@ -376,6 +432,14 @@ class IRCClientGUI:
             relief="flat", padx=18, pady=6, cursor="hand2",
             command=self.send_message
         ).pack(side=tk.RIGHT)
+
+        self.emoji_btn = tk.Button(
+            input_bar, text="😊", font=("Helvetica", 12),
+            bg="#313244", fg="#f9e2af", activebackground="#45475a",
+            relief="flat", padx=10, pady=4, cursor="hand2",
+            command=self.open_emoji_picker
+        )
+        self.emoji_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
         self.refresh_sidebar()
 
@@ -443,9 +507,10 @@ class IRCClientGUI:
             ts = datetime.now().strftime("%H:%M")
             members_csv = ",".join(sorted(members))
 
+            # Notify all selected members via IRC PRIVMSG so the group appears on their sidebar
             for member in selected:
                 try:
-                    self.send_irc(f"PRIVMSG {member} :[GRP_INIT|{raw_name}|{members_csv}]")
+                    self.send_line(f"PRIVMSG {member} :[GRP_INIT|{raw_name}|{members_csv}]")
                 except OSError:
                     pass
 
@@ -475,13 +540,14 @@ class IRCClientGUI:
         for member in members:
             if member != self.nickname:
                 try:
-                    self.send_irc(f"PRIVMSG {member} :[GRP_LEAVE|{group_name}]")
+                    self.send_line(f"PRIVMSG {member} :[GRP_LEAVE|{group_name}]")
                 except OSError:
                     pass
 
         self.groups.pop(group_name, None)
         self.chat_histories.pop(self.active_chat, None)
         self.unread_chats.discard(self.active_chat)
+        self.unread_counts.pop(self.active_chat, None)
         self.switch_to_chat(CHANNEL)
 
     # --- 4. REPLY SELECTION & PREVIEW ---
@@ -504,6 +570,14 @@ class IRCClientGUI:
         if self.reply_bar.winfo_ismapped():
             self.reply_bar.pack_forget()
         self.msg_entry.focus_set()
+    def unread_text(self, chat_id):
+        n = self.unread_counts.get(chat_id, 0)
+        return f"  ({n})" if n else ""
+
+    def update_window_title(self):
+        total = sum(self.unread_counts.values())
+        prefix = f"({total}) " if total else ""
+        self.root.title(f"{prefix}Socket Chat — {self.nickname} ({self.server_host}:{SERVER_PORT})")
 
     # --- 5. SIDEBAR & CHAT SWITCHING ---
     def refresh_sidebar(self):
@@ -512,14 +586,14 @@ class IRCClientGUI:
 
         # 1. Public Channel
         badge = "● " if CHANNEL in self.unread_chats else "  "
-        self.chat_listbox.insert(tk.END, f"{badge}{CHANNEL}")
+        self.chat_listbox.insert(tk.END, f"{badge}{CHANNEL}{self.unread_text(CHANNEL)}")
         self.listbox_targets.append(CHANNEL)
 
         # 2. Private Groups
         for grp_name in sorted(self.groups.keys()):
             chat_id = f"grp:{grp_name}"
             badge = "● " if chat_id in self.unread_chats else "  "
-            self.chat_listbox.insert(tk.END, f"{badge}# {grp_name}")
+            self.chat_listbox.insert(tk.END, f"{badge}# {grp_name}{self.unread_text(chat_id)}")
             self.listbox_targets.append(chat_id)
 
         # 3. Direct Messages (Online Users)
@@ -527,7 +601,7 @@ class IRCClientGUI:
             if user == self.nickname:
                 continue
             badge = "● " if user in self.unread_chats else "  "
-            self.chat_listbox.insert(tk.END, f"{badge}@ {user}")
+            self.chat_listbox.insert(tk.END, f"{badge}@ {user}{self.unread_text(user)}")
             self.listbox_targets.append(user)
 
         if self.active_chat in self.listbox_targets:
@@ -554,6 +628,7 @@ class IRCClientGUI:
         else:
             if display_quote:
                 self.chat_area.insert(tk.END, f"  ↩ {display_quote}  \n", ("incoming_quote", click_tag))
+            # Show sender name in #general AND in private groups
             if self.active_chat == CHANNEL or self.active_chat.startswith("grp:"):
                 line_text = f"  [{ts}] {sender}: {body}  \n"
             else:
@@ -577,6 +652,8 @@ class IRCClientGUI:
         self.clear_reply()
         self.active_chat = target
         self.unread_chats.discard(target)
+        self.unread_counts.pop(target, None)
+        self.update_window_title()
         self.chat_histories.setdefault(target, [])
 
         if target == CHANNEL:
@@ -598,9 +675,11 @@ class IRCClientGUI:
         self.chat_area.configure(state="disabled")
         self.chat_area.see(tk.END)
 
+        if self.search_bar.winfo_ismapped():
+            self.run_search()
         self.refresh_sidebar()
         self.msg_entry.focus()
-
+        
     def on_select_chat(self, event):
         sel = self.chat_listbox.curselection()
         if not sel:
@@ -619,6 +698,8 @@ class IRCClientGUI:
             self.chat_area.see(tk.END)
         else:
             self.unread_chats.add(chat_id)
+            self.unread_counts[chat_id] = self.unread_counts.get(chat_id, 0) + 1
+            self.update_window_title()
             self.refresh_sidebar()
 
     # --- 6. SENDING MESSAGES & COMMANDS ---
@@ -632,7 +713,7 @@ class IRCClientGUI:
             return
         self.pending_nick = new_nick
         try:
-            self.send_irc(f"NICK {new_nick}")
+            self.send_line(f"NICK {new_nick}")
         except OSError:
             pass
 
@@ -650,10 +731,10 @@ class IRCClientGUI:
             new_nick = text[6:].strip()
             if new_nick and " " not in new_nick:
                 self.pending_nick = new_nick
-                self.send_irc(f"NICK {new_nick}")
+                self.send_line(f"NICK {new_nick}")
             return
         elif text == "/users":
-            self.send_irc(f"NAMES {CHANNEL}")
+            self.send_line(f"NAMES {CHANNEL}")
             return
 
         quote_str = None
@@ -672,9 +753,10 @@ class IRCClientGUI:
                 grp_name = self.active_chat[4:]
                 members = self.groups.get(grp_name, set()) | {self.nickname}
                 members_csv = ",".join(sorted(members))
+                # Fan-out via standard IRC PRIVMSG to every member in the group
                 for member in members:
                     if member != self.nickname:
-                        self.send_irc(f"PRIVMSG {member} :[GRP|{grp_name}|{members_csv}] {wire_text}")
+                        self.send_line(f"PRIVMSG {member} :[GRP|{grp_name}|{members_csv}] {wire_text}")
                 self.store_entry(self.active_chat, {
                     "sender": self.nickname,
                     "body": text,
@@ -684,7 +766,7 @@ class IRCClientGUI:
                 })
             else:
                 target = CHANNEL if self.active_chat == CHANNEL else self.active_chat
-                self.send_irc(f"PRIVMSG {target} :{wire_text}")
+                self.send_line(f"PRIVMSG {target} :{wire_text}")
                 self.store_entry(target, {
                     "sender": self.nickname,
                     "body": text,
@@ -710,27 +792,35 @@ class IRCClientGUI:
             return quote_part, body_part
         return None, raw_text
 
-    def receive_loop(self):
+    def receive_loop(self, sock):
         buffer = b""
         try:
             while True:
-                data = self.client_socket.recv(1024)
+                data = sock.recv(1024)
+                if sock is not self.client_socket:   # old connection (we went back to login)
+                    return
                 if data == b"":
-                    self.root.after(0, self.store_entry, self.active_chat, {
-                        "sender": None, "body": "*** Server closed the connection.",
-                        "ts": "", "quote": None, "type": "error"
-                    })
+                    self.root.after(0, self.report_disconnect, sock, "*** Server closed the connection.")
                     break
                 buffer += data
                 while b"\r\n" in buffer:
                     line, buffer = buffer.split(b"\r\n", 1)
                     decoded = line.decode(errors="replace")
-                    self.root.after(0, self.handle_irc_line, decoded)
+                    self.root.after(0, self.dispatch_line, sock, decoded)
         except OSError:
-            self.root.after(0, self.store_entry, self.active_chat, {
-                "sender": None, "body": "*** Connection to server lost.",
-                "ts": "", "quote": None, "type": "error"
-            })
+            self.root.after(0, self.report_disconnect, sock, "*** Connection to server lost.")
+
+    def dispatch_line(self, sock, line):
+        # Ignore leftover lines from a connection we already abandoned
+        if sock is self.client_socket:
+            self.handle_irc_line(line)
+
+    def report_disconnect(self, sock, text):
+        if sock is not self.client_socket:
+            return
+        self.store_entry(self.active_chat, {
+            "sender": None, "body": text, "ts": "", "quote": None, "type": "error"
+        })
 
     def handle_irc_line(self, message):
         if not message.startswith(":"):
@@ -829,9 +919,10 @@ class IRCClientGUI:
 
         elif command == "JOIN":
             if sender == self.pending_nick:
+                self.registered = True
                 self.nickname = sender
                 self.profile_label.config(text=f"● {self.nickname}")
-                self.root.title(f"Socket Chat — {self.nickname}")
+                self.root.title(f"Socket Messenger — {self.nickname}")
             if sender not in self.online_users:
                 self.online_users.append(sender)
                 self.refresh_sidebar()
@@ -854,13 +945,14 @@ class IRCClientGUI:
             if sender == self.nickname:
                 self.nickname = new_nick
                 self.profile_label.config(text=f"● {self.nickname}")
-                self.root.title(f"Socket Chat — {self.nickname}")
+                self.root.title(f"Socket Messenger — {self.nickname}")
             if sender in self.online_users:
                 self.online_users.remove(sender)
             if new_nick not in self.online_users:
                 self.online_users.append(new_nick)
             if sender in self.chat_histories:
                 self.chat_histories[new_nick] = self.chat_histories.pop(sender)
+            # Update nickname inside any private groups
             for members in self.groups.values():
                 if sender in members:
                     members.remove(sender)
@@ -887,6 +979,10 @@ class IRCClientGUI:
             pass
 
         elif command == "433":  # ERR_NICKNAMEINUSE
+            if not self.registered:
+                # Rejected during login: go back to the login screen
+                self.return_to_login(f"The nickname '{self.pending_nick}' is already in use.\nPlease choose another one.")
+                return
             self.store_entry(self.active_chat, {
                 "sender": None, "body": f"*** Error: {params}",
                 "ts": ts, "quote": None, "type": "error"
@@ -898,11 +994,130 @@ class IRCClientGUI:
                 "sender": None, "body": f"*** Server ({command}): {params}",
                 "ts": ts, "quote": None, "type": "error"
             })
+    def return_to_login(self, message):
+        # Close the rejected connection
+        old_sock = self.client_socket
+        self.client_socket = None
+        if old_sock:
+            try:
+                old_sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                old_sock.close()
+            except OSError:
+                pass
+
+        # Reset all chat state
+        self.nickname = ""
+        self.pending_nick = ""
+        self.online_users = []
+        self.active_chat = CHANNEL
+        self.chat_histories = {CHANNEL: []}
+        self.unread_chats = set()
+        self.unread_counts = {}
+        self.groups = {}
+        self.reply_target = None
+        self.registered = False
+
+        # Remove the chat screen and show the login screen again
+        for widget in self.root.winfo_children():
+            widget.destroy()
+        self.root.title("Socket Chat")
+        self.build_login_screen()
+        messagebox.showwarning("Nickname Taken", message)
+
+    def open_emoji_picker(self):
+        if self.emoji_win is not None and self.emoji_win.winfo_exists():
+            self.close_emoji_picker()
+            return
+        win = tk.Toplevel(self.root)
+        self.emoji_win = win
+        win.title("Emojis")
+        win.configure(bg="#181825")
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW", self.close_emoji_picker)
+        x = self.emoji_btn.winfo_rootx()
+        y = max(self.emoji_btn.winfo_rooty() - 210, 0)
+        win.geometry(f"+{x}+{y}")
+        for i, emo in enumerate(EMOJIS):
+            tk.Button(
+                win, text=emo, font=("Helvetica", 16), width=2,
+                bg="#313244", fg="#cdd6f4", activebackground="#45475a",
+                relief="flat", cursor="hand2",
+                command=lambda e=emo: self.insert_emoji(e)
+            ).grid(row=i // 5, column=i % 5, padx=3, pady=3)
+
+    def close_emoji_picker(self):
+        if self.emoji_win is not None:
+            try:
+                self.emoji_win.destroy()
+            except tk.TclError:
+                pass
+            self.emoji_win = None
+
+    def insert_emoji(self, emo):
+        self.msg_entry.insert(tk.INSERT, emo)
+        self.close_emoji_picker()
+        self.msg_entry.focus_set()
+
+    def open_search(self, event=None):
+        if not self.client_socket:        # not in the chat screen
+            return
+        if not self.search_bar.winfo_ismapped():
+            self.search_bar.pack(fill=tk.X, before=self.msg_entry.master)
+        self.search_entry.focus_set()
+        self.search_entry.select_range(0, tk.END)
+        return "break"
+
+    def close_search(self):
+        self.search_var.set("")           # also clears the highlights
+        if self.search_bar.winfo_ismapped():
+            self.search_bar.pack_forget()
+        self.msg_entry.focus_set()
+        return "break"
+
+    def run_search(self):
+        self.chat_area.tag_remove("search_hit", "1.0", tk.END)
+        self.chat_area.tag_remove("search_current", "1.0", tk.END)
+        self.search_matches = []
+        self.search_pos = -1
+        term = self.search_var.get()
+        if not term:
+            self.search_count_label.config(text="")
+            return
+        start = "1.0"
+        while True:
+            idx = self.chat_area.search(term, start, stopindex=tk.END, nocase=True)
+            if not idx:
+                break
+            end = f"{idx}+{len(term)}c"
+            self.chat_area.tag_add("search_hit", idx, end)
+            self.search_matches.append(idx)
+            start = end
+        if self.search_matches:
+            self.search_step(1)
+        else:
+            self.search_count_label.config(text="No results")
+
+    def search_step(self, direction):
+        if not self.search_matches:
+            return "break"
+        self.search_pos = (self.search_pos + direction) % len(self.search_matches)
+        idx = self.search_matches[self.search_pos]
+        end = f"{idx}+{len(self.search_var.get())}c"
+        self.chat_area.tag_remove("search_current", "1.0", tk.END)
+        self.chat_area.tag_add("search_current", idx, end)
+        self.chat_area.tag_raise("search_current")
+        self.chat_area.see(idx)
+        self.search_count_label.config(text=f"{self.search_pos + 1} / {len(self.search_matches)}")
+        return "break"
 
     def on_close(self):
         if self.client_socket:
             try:
-                self.send_irc("QUIT :Bye")
+                self.send_line("QUIT :Bye")
                 self.client_socket.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
