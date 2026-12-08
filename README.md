@@ -19,13 +19,12 @@ Computer Networks, Sejong University, Fall 2026 - Prof. Kang-Won Lee
 
 ## 2. Features
 
-- Many clients can chat **at the same time** (one server thread per client)
-- **Public messages** to everyone in the `#general` channel
-- **Private messages** to a single user (`/msg`)
-- **Nicknames**: unique names, renaming feature with `/nick`
-- **Online user list** (`/users`)
-- **Join / leave notifications**, also when a client crashes or loses its connection
-- Robust server: invalid commands get an IRC error reply instead of crashing the server
+- Many clients can chat at the same time
+- Public messages to everyone in the `#general` channel
+- Private messages to a single user (`/msg`)
+- Nicknames: unique names, renaming feature with `/nick`
+- Online user list (`/users`)
+- Join / leave notifications, also when a client crashes or loses its connection
 - Works across computers on the same network (`make client HOST=<server-ip>`)
 - Because the protocol is standard text, you can also connect with a generic tool such as `nc`
 
@@ -74,7 +73,7 @@ Without `make`: `python3 server.py` and `python3 client.py [server-ip]`.
 ## 6. Architecture
 
 ```
-  client.py (Zeynep)            server.py                   client.py (Ali)
+  client.py (A)             server.py                     client.py (B)
  ┌──────────────────┐      ┌─────────────────────┐       ┌──────────────────┐
  │ main thread:     │ TCP  │ main thread:        │  TCP  │ main thread:     │
  │  input() → send  │─────►│  accept() loop      │◄──────│  input() → send  │
@@ -192,6 +191,5 @@ The server also accepts lines ending with `\n` only, so tools like `nc` work too
 
 ## 11. Use of AI
 
-An AI assistant (Claude) was used as a **tutor**: it explained the networking concepts step by step,
-reviewed our code, and suggested fixes and some complete function versions. We tested every part ourselves
+Since none of the team members were experienced in making a socket chat An AI assistant (Claude) was used as a tutor: it explained the networking concepts step by step, reviewed our code, and suggested fixes and some complete function versions. We tested every part ourselves
 and can explain all of the code.
