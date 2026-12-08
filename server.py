@@ -1,22 +1,23 @@
-# server.py - Çok client'lı chat server
-# TCP + threads + IRC (RFC 2812) komut alt kümesi: NICK, PRIVMSG, NAMES, QUIT
+# Çok client'lı chat server
+# TCP + threads + IRC (RFC 2812) NICK, PRIVMSG, NAMES, QUIT
 from socket import *
 import threading
 
-SERVER_PORT = 12000
-CHANNEL = "#general"      # tek sohbet odamız
-client_list = []          # Bağlı tüm client'ların soketleri
-nicknames = {}            # soket → kullanıcı adı
-lock = threading.Lock()   # client_list ve nicknames'e aynı anda tek thread dokunsun
 
+
+SERVER_PORT = 12000
+CHANNEL = "#general"      # genel chat odamız
+client_list = []          # client socket listesi
+nicknames = {}            # soket → kullanıcı adı
+lock = threading.Lock()   # client_list ve nicke aynı anda tek thread
 
 def send_line(sock, line):
-    # Bir satırı sonuna \r\n ekleyip gönderir (IRC / RFC 2812 kuralı)
+    # Bir satırı sonuna \r\n ekleyip gönderir bunun amacı bazen text bölünürken saçma yerlerden bölebiliyormuş 2. derste bunu öğrendik (IRC / RFC 2812 kuralı)
     sock.send((line + "\r\n").encode())
 
 
 def broadcast(text, sender_socket):
-    # Gönderen hariç herkese gönder (sender_socket=None → herkese)
+    # Gönderen hariç herkese gönder
     with lock:
         targets = list(client_list)   # listenin KOPYASI → kilidi kısa tut
     for client in targets:
@@ -28,7 +29,7 @@ def broadcast(text, sender_socket):
 
 
 def send_private(target_nick, line, sender_socket):
-    # Adı target_nick olan kişiyi bul ve sadece ona gönder
+    # Adı target_nick olan kişiyi bul ve sadece ona private mesaj gönder
     target_sock = None
     with lock:
         for sock, nick in nicknames.items():
@@ -46,19 +47,18 @@ def send_private(target_nick, line, sender_socket):
 
 
 def handle_line(connection_socket, message):
-    # Client'tan gelen TEK bir IRC satırını işler
+    # Client'tan gelen TEK bir IRC satırını işliyoruz
     parts = message.split(" ", 1)
     command = parts[0].upper()
-    name = nicknames.get(connection_socket, "*")   # henüz adı yoksa "*"
-
-    # --- NICK: ad alma / değiştirme ---
+    name = nicknames.get(connection_socket, "*")#adı yoksa "*" koyuyoruz
+#ad alma / değiştirme
     if command == "NICK":
         if len(parts) < 2 or parts[1].strip() == "":
             send_line(connection_socket, ":server 431 :No nickname given")
             return
         new_nick = parts[1].strip()
 
-        with lock:   # "boşta mı?" kontrolü ve yazma TEK seferde (race condition yok)
+        with lock:   # başta kullanan var mı bu adı kontrolü ve yazma TEK seferde (race condition yok)
             taken = new_nick in nicknames.values()
             old_nick = nicknames.get(connection_socket)
             if not taken:
@@ -70,11 +70,11 @@ def handle_line(connection_socket, message):
 
         print("Kullanıcı adı:", new_nick)
         if old_nick is None:
-            broadcast(f":{new_nick} JOIN {CHANNEL}", None)      # ilk kez → katıldı
+            broadcast(f":{new_nick} JOIN {CHANNEL}", None) # ilk kez giriyorsa katıldı mesajı ilettik  → katıldı
         else:
-            broadcast(f":{old_nick} NICK {new_nick}", None)     # isim değişti
+            broadcast(f":{old_nick} NICK {new_nick}", None)# isim değiştiyse isim değişti yazdık kullanıcı ztn önceden app te vardı
 
-    # --- PRIVMSG: herkese ya da tek kişiye mesaj ---
+#PRIVMSG: herkese ya da tek kişiye mesaj
     elif command == "PRIVMSG":
         if connection_socket not in nicknames:
             send_line(connection_socket, ":server 451 :You have not registered")
@@ -89,31 +89,30 @@ def handle_line(connection_socket, message):
         else:
             send_private(target, out, connection_socket)
 
-    # --- NAMES: kim çevrimiçi? ---
+    #NAMES: kim çevrimiçi yazdırır 
     elif command == "NAMES":
         with lock:
             names = " ".join(nicknames.values())
         send_line(connection_socket, f":server 353 {name} = {CHANNEL} :{names}")
         send_line(connection_socket, f":server 366 {name} {CHANNEL} :End of NAMES list")
-
-    # --- QUIT: kibar veda. Asıl temizlik bağlantı kapanınca (finally) ---
+# QUIT: çıkışı başlatıyor ama burada bitmiyor. Asıl temizlik bağlantı kapanınca (finally) ---
     elif command == "QUIT":
         pass
 
-    # --- Bilinmeyen komut ---
+    # chat in önerisiydi bu kullanıcı eğer bilinmeyen impliment edilmemiş bir komut girerese Bilinmeyen komut uyarısı ---
     else:
         send_line(connection_socket, f":server 421 {command} :Unknown command")
 
 
 def handle_client(connection_socket, client_address):
-    # TEK bir müşterinin garsonu: byte'ları al → satırlara böl → handle_line'a ver
+    # TEK bir müşterinin garsonu: byte'ları alır satırlara böler handle_line'a verir
     print("Bağlandı:", client_address)
     buffer = b""
 
     try:
         while True:
             data = connection_socket.recv(1024)
-            if data == b"":                 # kibar kapanış (FIN)
+            if data == b"":                 
                 break
             buffer += data
 
@@ -126,10 +125,9 @@ def handle_client(connection_socket, client_address):
                 print(f"Gelen satır ({client_address[1]}):", message)
                 handle_line(connection_socket, message)
 
-    except OSError as e:                    # sert kopuş (RST), kırık bağlantı vb.
+    except OSError as e:    # sert kopuş (RST), kırık bağlantı vb.
         print("Bağlantı koptu:", client_address, e)
-
-    finally:                                # her durumda: masayı topla
+    finally:   # her durumda: masayı topla
         print("Ayrıldı:", client_address)
         with lock:
             if connection_socket in client_list:
@@ -142,7 +140,7 @@ def handle_client(connection_socket, client_address):
 
 def get_local_ip():
     # Bu bilgisayarın ağdaki IP adresini bulur (başka bilgisayarlar buna bağlanacak).
-    # UDP soketiyle connect() HİÇBİR paket göndermez (UDP bağlantısızdır);
+    # UDP soketiyle connect()
     # işletim sistemi sadece hangi ağ arayüzünü kullanacağını seçer, biz onun adresini okuruz.
     s = socket(AF_INET, SOCK_DGRAM)
     try:
@@ -152,9 +150,7 @@ def get_local_ip():
         return "127.0.0.1"
     finally:
         s.close()
-
-
-# --- Ana program: kapı görevlisi ---
+# kapı görevlisi 
 server_socket = socket(AF_INET, SOCK_STREAM)
 server_socket.setsockopt(SOL_SOCKET, SO_REUSEADDR, 1)   # TIME_WAIT'teki portu tekrar kullan
 server_socket.bind(('', SERVER_PORT))
