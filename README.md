@@ -13,7 +13,7 @@ Computer Networks, Sejong University, Fall 2026 - Prof. Kang-Won Lee
 |---|---|---|
 | Zeynep Barin| 26040196 | Designed and implemented `server.py` and `client.py`: TCP sockets, multithreading, `\r\n` message framing, IRC commands, error handling. Wrote the Makefile and README. Tested all features. |
 | Yusuf Simsek| 26040200|Built and implemented `gui.py` using Tkinter on top of `client.py`: login/connection selector (`localhost` & LAN IP), multi-chat sidebar (public `#general`, direct messages, private group chats), and message quoting/replies. |
-| Khayal Shafiyev | 26040212 | fill in what this person actually did|
+| Khayal Shafiyev | 26040212 | built and Improved the GUI client (gui_client.py) fixed the bugs, added unread counters (sidebar and window title), an emoji picker, and in-chat search (Ctrl+F).
 
 ---
 
