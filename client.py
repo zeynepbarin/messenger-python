@@ -4,10 +4,8 @@
 from socket import *
 import threading
 import sys
-
 SERVER_PORT = 12000
 CHANNEL = "#general"
-
 SERVER_NAME = "localhost"
 if len(sys.argv) > 1:              # komut satırında adres verildiyse onu kullan
     SERVER_NAME = sys.argv[1]
@@ -16,21 +14,17 @@ if len(sys.argv) > 1:              # komut satırında adres verildiyse onu kull
 def send_line(sock, line):
     # Bir satırı sonuna \r\n ekleyip gönderir (IRC / RFC 2812 kuralı)
     sock.send((line + "\r\n").encode())
-
-
 def show(message):
     # Server'dan gelen ham IRC satırını okunaklı hale getirip ekrana basar.
     # Format: ":<gönderen> <komut> <parametreler>"
     if not message.startswith(":"):
         print("***", message)
         return
-
     parts = message[1:].split(" ", 2)
     if len(parts) < 3:
         print("***", message)
         return
     sender, command, params = parts
-
     if command == "PRIVMSG" and " :" in params:
         target, text = params.split(" :", 1)
         if target == CHANNEL:
@@ -49,8 +43,6 @@ def show(message):
         pass
     else:                                        # hata kodları (401, 433, 461...)
         print(f"*** Server ({command}): {params}")
-
-
 def receive_messages():
     # Dinleyici thread: server'dan gelen her TAM satırı işler
     buffer = b""
