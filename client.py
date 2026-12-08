@@ -1,5 +1,5 @@
 # client.py - Chat client (TCP + dinleyici thread + IRC / RFC 2812)
-# Kullanım:  python3 client.py               → aynı bilgisayardaki server'a
+# Kullanım:  python3.12 client.py               → aynı bilgisayardaki server'a
 #            python3 client.py 192.168.0.12  → başka bilgisayardaki server'a
 from socket import *
 import threading
@@ -7,16 +7,16 @@ import sys
 SERVER_PORT = 12000
 CHANNEL = "#general"
 SERVER_NAME = "localhost"
-if len(sys.argv) > 1:              # komut satırında adres verildiyse onu kullan
+if len(sys.argv) > 1:     # komut satırında adres verildiyse onu kullan
     SERVER_NAME = sys.argv[1]
 
 
 def send_line(sock, line):
-    # Bir satırı sonuna \r\n ekleyip gönderir (IRC / RFC 2812 kuralı)
+    # Bir satırı sonuna \r\n ekleyip gönderir (IRC/RFC 2812 kuralıymış)
     sock.send((line + "\r\n").encode())
 def show(message):
     # Server'dan gelen ham IRC satırını okunaklı hale getirip ekrana basar.
-    # Format: ":<gönderen> <komut> <parametreler>"
+    # Format: ":<gönderen> <komut> <parametreler>" şeklinde yaptık
     if not message.startswith(":"):
         print("***", message)
         return
@@ -82,7 +82,7 @@ if __name__ == "__main__":
     
         while True:
             msg = input()
-            if not t.is_alive():                     # dinleyici bitti → bağlantı yok
+            if not t.is_alive():# dinleyici bitti bağlantı kalmadı
                 break
             if msg == "":
                 continue
@@ -104,12 +104,14 @@ if __name__ == "__main__":
             else:
                 send_line(client_socket, f"PRIVMSG {CHANNEL} :{msg}")
     
-    except (KeyboardInterrupt, EOFError):            # Ctrl+C ya da Ctrl+D
+    except (KeyboardInterrupt, EOFError):            
         print()
     except OSError:
         print("*** Mesaj gönderilemedi, bağlantı yok.")
     
-    # --- Düzgün kapanış (her durumda) ---
+
+    
+    # Düzgün kapanış 
     print("Görüşürüz! 👋")
     try:
         send_line(client_socket, "QUIT :Bye")        # kibar veda (server açıksa)
